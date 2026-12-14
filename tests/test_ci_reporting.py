@@ -678,3 +678,35 @@ def test_deprecation_manifest_records_reproducibility_inputs() -> None:
             "groups": ["project.requires-python"],
         },
     ]
+
+
+def test_rust_metadata_uses_the_package_name_of_a_renamed_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "Cargo.toml").write_text(
+        "[workspace.dependencies]\n"
+        'openjpeg = { package = "jpeg2k", version = "=0.10.1" }\n'
+        'serde = "=1.0.0"\n'
+        'loose = "^1"\n',
+        encoding="utf-8",
+    )
+    fetched: list[str] = []
+
+    def fake_fetch_json(url: str) -> dict[str, dict[str, bool]]:
+        fetched.append(url)
+        return {"version": {"yanked": url.endswith("/serde/1.0.0")}}
+
+    monkeypatch.setattr(deprecation_report, "REPOSITORY_ROOT", tmp_path)
+    monkeypatch.setattr(deprecation_report, "REPORT_DIRECTORY", tmp_path)
+    monkeypatch.setattr(deprecation_report, "fetch_json", fake_fetch_json)
+
+    findings, errors = deprecation_report.check_rust_dependencies()
+
+    assert errors == []
+    assert fetched == [
+        "https://crates.io/api/v1/crates/jpeg2k/0.10.1",
+        "https://crates.io/api/v1/crates/serde/1.0.0",
+    ]
+    assert [(finding.dependency, finding.version) for finding in findings] == [
+        ("serde", "1.0.0")
+    ]
