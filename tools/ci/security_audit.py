@@ -202,7 +202,8 @@ def is_cargo_warning_entry(warning_kind: str, value: Any) -> bool:
     if warning_kind == "yanked":
         return (
             has_cargo_package_identity(value)
-            and value.get("advisory") is None
+            and "advisory" in value
+            and value["advisory"] is None
             and value.get("kind") == "yanked"
         )
     return has_cargo_advisory_identity(value)

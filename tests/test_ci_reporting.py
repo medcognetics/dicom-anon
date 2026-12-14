@@ -309,14 +309,40 @@ def test_cargo_audit_yanked_warnings_are_parsed_and_blocking() -> None:
     ]
 
 
+def test_cargo_audit_yanked_warning_blocks_with_unmaintained_warnings() -> None:
+    result = {
+        **CARGO_AUDIT_WARNING_RESULT,
+        "warnings": {
+            **CARGO_AUDIT_WARNING_RESULT["warnings"],
+            "yanked": [CARGO_AUDIT_YANKED_ENTRY],
+        },
+    }
+
+    status = security_audit.classify_cargo_audit_result(0, result, None).status
+
+    assert status == "findings"
+    assert "yanked `pin-project-lite` 0.2.14" in security_audit.describe_cargo_audit(
+        result
+    )
+
+
 @pytest.mark.parametrize(
     ("warning_kind", "entry"),
     [
         ("unsound", {**CARGO_AUDIT_YANKED_ENTRY, "kind": "unsound"}),
+        ("yanked", {**CARGO_AUDIT_YANKED_ENTRY, "kind": "unsound"}),
         ("yanked", {**CARGO_AUDIT_YANKED_ENTRY, "package": {"name": "x"}}),
         (
             "yanked",
             {**CARGO_AUDIT_YANKED_ENTRY, "advisory": {"id": "RUSTSEC-2099-0001"}},
+        ),
+        (
+            "yanked",
+            {
+                key: value
+                for key, value in CARGO_AUDIT_YANKED_ENTRY.items()
+                if key != "advisory"
+            },
         ),
     ],
 )
