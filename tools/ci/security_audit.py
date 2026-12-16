@@ -179,18 +179,34 @@ def is_nonnegative_integer(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def has_cargo_advisory_identity(value: Any) -> bool:
+def has_cargo_package_identity(value: Any) -> bool:
     if not isinstance(value, dict):
         return False
-    advisory = value.get("advisory")
     package = value.get("package")
     return (
-        isinstance(advisory, dict)
-        and is_nonempty_string(advisory.get("id"))
-        and isinstance(package, dict)
+        isinstance(package, dict)
         and is_nonempty_string(package.get("name"))
         and is_nonempty_string(package.get("version"))
     )
+
+
+def has_cargo_advisory_identity(value: Any) -> bool:
+    if not has_cargo_package_identity(value):
+        return False
+    advisory = value.get("advisory")
+    return isinstance(advisory, dict) and is_nonempty_string(advisory.get("id"))
+
+
+def is_cargo_warning_entry(warning_kind: str, value: Any) -> bool:
+    # cargo-audit reports a yanked crate without an advisory (`"advisory": null`).
+    if warning_kind == "yanked":
+        return (
+            has_cargo_package_identity(value)
+            and "advisory" in value
+            and value["advisory"] is None
+            and value.get("kind") == "yanked"
+        )
+    return has_cargo_advisory_identity(value)
 
 
 def classify_cargo_audit_result(
@@ -238,7 +254,7 @@ def classify_cargo_audit_result(
         not is_nonempty_string(warning_kind)
         or not isinstance(warning_entries, list)
         or any(
-            not has_cargo_advisory_identity(warning_entry)
+            not is_cargo_warning_entry(warning_kind, warning_entry)
             for warning_entry in warning_entries
         )
         for warning_kind, warning_entries in warnings.items()
@@ -385,7 +401,10 @@ def nested_value(value: Any, *keys: str) -> Any:
 
 def describe_cargo_advisory(entry: dict[str, Any]) -> str:
     package = entry["package"]
-    return f"{entry['advisory']['id']} `{package['name']}` {package['version']}"
+    advisory = entry["advisory"]
+    if advisory is None:
+        return f"`{package['name']}` {package['version']}"
+    return f"{advisory['id']} `{package['name']}` {package['version']}"
 
 
 def describe_cargo_audit(output: Any) -> list[str]:

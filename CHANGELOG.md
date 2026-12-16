@@ -41,6 +41,7 @@ This is the first tagged release. Version 0.1.0 was not tagged or released.
 - The Cargo `repository` field and the README badge identify `medcognetics/dicom-anon`.
 - Planar Configuration `(0028,0006)` is removed from images with one sample per pixel under every policy ([#40](https://github.com/medcognetics/dicom-anon/issues/40)). This changes output bytes for such inputs. Source-aware validation of an output that an earlier build made from such an input reports a mismatch for `(0028,0006)`.
 - The workspace release profile no longer strips symbols, so a source build of the Python or Node.js binding loads on macOS ([#41](https://github.com/medcognetics/dicom-anon/issues/41)). The release workflow still strips the published Linux binaries and wheel.
+- Security updates of Rust dependencies ([#57](https://github.com/medcognetics/dicom-anon/issues/57)): `serde_json` 1.0.157, `arrow` and `parquet` 57.3.3 (with `thrift` 0.23.0), and in the lock `rustls` 0.23.49, `rustls-webpki` 0.103.17, `webpki-roots` 1.0.12, `zstd` 0.13.6, `zstd-safe` 7.4.2, `zstd-sys` 2.2.0 and `rustix` 1.1.6 resolve the RustSec advisories of the 2026-12-14 audit. The yanked `pin-project-lite` 0.2.14 is replaced by 0.2.19. DICOM anonymization output does not change. `dicom-to-parquet` output bytes change: the footer `created_by` value records `parquet-rs version 57.3.3`, and the bundled libzstd 1.6.0 can change the compressed page bytes. The decoded Parquet values do not change.
 
 ### Fixed
 
