@@ -155,7 +155,7 @@ def check_rust_dependencies() -> tuple[list[Finding], list[str]]:
     findings: list[Finding] = []
     errors: list[str] = []
     report: list[dict[str, Any]] = []
-    for name, specification in sorted(manifest["workspace"]["dependencies"].items()):
+    for key, specification in sorted(manifest["workspace"]["dependencies"].items()):
         requirement = (
             specification
             if isinstance(specification, str)
@@ -164,6 +164,13 @@ def check_rust_dependencies() -> tuple[list[Finding], list[str]]:
         version = exact_version(requirement) if isinstance(requirement, str) else None
         if version is None:
             continue
+        # A renamed dependency (`openjpeg = { package = "jpeg2k", ... }`) is published
+        # under its package name, not its key.
+        name = (
+            specification.get("package", key)
+            if isinstance(specification, dict)
+            else key
+        )
         try:
             metadata = fetch_json(f"https://crates.io/api/v1/crates/{name}/{version}")
             yanked = bool(metadata["version"]["yanked"])

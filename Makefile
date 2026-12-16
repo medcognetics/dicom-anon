@@ -76,9 +76,13 @@ test-jpeg2000-conformance:
 
 # The pinned text detector of the burned-in text check. The model and ONNX Runtime are
 # installed once, checked against their pinned SHA-256 values, and kept in the folder.
+# rust-cache treats target/text-detector as a build profile and saves it empty (#56), so
+# empty folders are removed first and a folder without any file is installed again. A
+# folder that holds any file is checked, so a changed or partial install fails closed.
 TEXT_DETECTOR_DIR ?= target/text-detector
 test-text-detector:
 	cargo build --locked -p dicom-anon --bin dicom-text-detector
+	if [ -d $(TEXT_DETECTOR_DIR) ]; then find $(TEXT_DETECTOR_DIR) -depth -type d -empty -delete; fi
 	if [ -d $(TEXT_DETECTOR_DIR) ]; then target/debug/dicom-text-detector check $(TEXT_DETECTOR_DIR); \
 	else target/debug/dicom-text-detector install $(TEXT_DETECTOR_DIR); fi
 	DICOM_ANON_TEXT_DETECTOR_DIR=$(abspath $(TEXT_DETECTOR_DIR)) cargo test --locked -p dicom-anon --test text_detector

@@ -284,6 +284,82 @@ def test_cargo_audit_vulnerabilities_remain_blocking() -> None:
     assert not security_audit.policy_passes([status])
 
 
+CARGO_AUDIT_YANKED_ENTRY = {
+    "kind": "yanked",
+    "package": {"name": "pin-project-lite", "version": "0.2.14"},
+    "advisory": None,
+    "affected": None,
+    "versions": None,
+}
+
+
+def test_cargo_audit_yanked_warnings_are_parsed_and_blocking() -> None:
+    result = {
+        **CARGO_AUDIT_METADATA,
+        "vulnerabilities": {"count": 0, "found": False, "list": []},
+        "warnings": {"yanked": [CARGO_AUDIT_YANKED_ENTRY]},
+    }
+
+    status = security_audit.classify_cargo_audit_result(0, result, None).status
+
+    assert status == "findings"
+    assert not security_audit.policy_passes([status])
+    assert security_audit.describe_cargo_audit(result) == [
+        "yanked `pin-project-lite` 0.2.14"
+    ]
+
+
+def test_cargo_audit_yanked_warning_blocks_with_unmaintained_warnings() -> None:
+    result = {
+        **CARGO_AUDIT_WARNING_RESULT,
+        "warnings": {
+            **CARGO_AUDIT_WARNING_RESULT["warnings"],
+            "yanked": [CARGO_AUDIT_YANKED_ENTRY],
+        },
+    }
+
+    status = security_audit.classify_cargo_audit_result(0, result, None).status
+
+    assert status == "findings"
+    assert "yanked `pin-project-lite` 0.2.14" in security_audit.describe_cargo_audit(
+        result
+    )
+
+
+@pytest.mark.parametrize(
+    ("warning_kind", "entry"),
+    [
+        ("unsound", {**CARGO_AUDIT_YANKED_ENTRY, "kind": "unsound"}),
+        ("yanked", {**CARGO_AUDIT_YANKED_ENTRY, "kind": "unsound"}),
+        ("yanked", {**CARGO_AUDIT_YANKED_ENTRY, "package": {"name": "x"}}),
+        (
+            "yanked",
+            {**CARGO_AUDIT_YANKED_ENTRY, "advisory": {"id": "RUSTSEC-2099-0001"}},
+        ),
+        (
+            "yanked",
+            {
+                key: value
+                for key, value in CARGO_AUDIT_YANKED_ENTRY.items()
+                if key != "advisory"
+            },
+        ),
+    ],
+)
+def test_cargo_audit_rejects_malformed_warning_entries(
+    warning_kind: str, entry: dict[str, object]
+) -> None:
+    result = {
+        **CARGO_AUDIT_METADATA,
+        "vulnerabilities": {"count": 0, "found": False, "list": []},
+        "warnings": {warning_kind: [entry]},
+    }
+
+    classification = security_audit.classify_cargo_audit_result(0, result, None)
+
+    assert classification.status == "incomplete"
+
+
 def test_zizmor_confidence_controls_enforcement() -> None:
     low_status = security_audit.classify_zizmor_result(
         0, ZIZMOR_LOW_CONFIDENCE_RESULT, None
@@ -677,4 +753,36 @@ def test_deprecation_manifest_records_reproducibility_inputs() -> None:
             "lockfiles": [],
             "groups": ["project.requires-python"],
         },
+    ]
+
+
+def test_rust_metadata_uses_the_package_name_of_a_renamed_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "Cargo.toml").write_text(
+        "[workspace.dependencies]\n"
+        'openjpeg = { package = "jpeg2k", version = "=0.10.1" }\n'
+        'serde = "=1.0.0"\n'
+        'loose = "^1"\n',
+        encoding="utf-8",
+    )
+    fetched: list[str] = []
+
+    def fake_fetch_json(url: str) -> dict[str, dict[str, bool]]:
+        fetched.append(url)
+        return {"version": {"yanked": url.endswith("/serde/1.0.0")}}
+
+    monkeypatch.setattr(deprecation_report, "REPOSITORY_ROOT", tmp_path)
+    monkeypatch.setattr(deprecation_report, "REPORT_DIRECTORY", tmp_path)
+    monkeypatch.setattr(deprecation_report, "fetch_json", fake_fetch_json)
+
+    findings, errors = deprecation_report.check_rust_dependencies()
+
+    assert errors == []
+    assert fetched == [
+        "https://crates.io/api/v1/crates/jpeg2k/0.10.1",
+        "https://crates.io/api/v1/crates/serde/1.0.0",
+    ]
+    assert [(finding.dependency, finding.version) for finding in findings] == [
+        ("serde", "1.0.0")
     ]
