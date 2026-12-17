@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # Manual runs build and validate a candidate without creating a release.
   workflow_dispatch:
 
 permissions:
@@ -175,6 +176,12 @@ jobs:
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
           uv run --project tools/ci --frozen python tools/ci/release.py build --tag "${TAG}"
+      - name: Validate packaged release assets
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          uv run --project tools/ci --frozen python -m tools.ci.validate_release \
+            --tag "${TAG}" --report "${RUNNER_TEMP}/release-validation.json"
       - name: Write release notes
         env:
           TAG: ${{ steps.tag.outputs.tag }}

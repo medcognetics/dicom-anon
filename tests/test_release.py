@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.ci import release
+from tools.ci import release, validate_release
 from tools.ci.release import ReleaseError
 
 
@@ -271,3 +271,84 @@ def test_workspace_release_profile_does_not_strip() -> None:
     # stripped extension modules for both "symbols" and "debuginfo" (#41).
     manifest = tomllib.loads((release.REPOSITORY_ROOT / "Cargo.toml").read_text())
     assert manifest["profile"]["release"]["strip"] == "none"
+
+
+def packaged_assets(tmp_path: Path) -> tuple[Path, list[str]]:
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    names = [
+        *(f"{name}-1.2.0-{release.RUST_TARGET}" for name in release.BINARIES),
+        "dicom_anon-1.2.0-cp310-abi3-manylinux_2_28_x86_64.whl",
+        "example-sbom.json",
+    ]
+    for name in names:
+        (assets / name).write_text(name, encoding="utf-8")
+    release.write_checksums(assets, names)
+    return assets, names
+
+
+@pytest.mark.parametrize(
+    "change", ["modified", "extra", "missing", "duplicate", "traversal"]
+)
+def test_package_checksums_fail_closed(tmp_path: Path, change: str) -> None:
+    assets, names = packaged_assets(tmp_path)
+    manifest = assets / release.CHECKSUM_FILE
+    if change == "modified":
+        (assets / names[0]).write_bytes(b"edited")
+    elif change == "extra":
+        (assets / "unlisted.txt").touch()
+    elif change == "missing":
+        (assets / names[0]).unlink()
+    elif change == "duplicate":
+        content = manifest.read_text(encoding="ascii")
+        manifest.write_text(content + content.splitlines()[0] + "\n", encoding="ascii")
+    else:
+        manifest.write_text(f"{'a' * 64}  ../outside\n", encoding="ascii")
+    digests: dict[str, str] = {}
+    with pytest.raises(release.ReleaseError):
+        validate_release.verify_assets(assets, "1.2.0", digests)
+    assert not digests
+
+
+@pytest.mark.parametrize("cli_fails", [False, True])
+def test_validation_writes_commit_bound_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli_fails: bool
+) -> None:
+    assets, names = packaged_assets(tmp_path)
+    report = tmp_path / "evidence.json"
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setattr(release, "check_version", lambda _tag: "1.2.0")
+    monkeypatch.setattr(release, "git_commit", lambda: "a" * 40)
+    monkeypatch.setattr(
+        validate_release, "require_binary_identity", lambda *_args: None
+    )
+
+    def acceptance() -> None:
+        if cli_fails:
+            raise AssertionError("must not persist diagnostic text")
+
+    monkeypatch.setattr(
+        validate_release.release_acceptance,
+        "cases",
+        lambda *_args: {"synthetic_cli": acceptance},
+    )
+    installed: list[Path] = []
+    monkeypatch.setattr(validate_release, "validate_wheel", installed.append)
+
+    assert validate_release.validate("v1.2.0", assets, report) is not cli_fails
+    evidence = json.loads(report.read_text(encoding="utf-8"))
+    expected = "fail" if cli_fails else "pass"
+    assert evidence["commit"] == "a" * 40
+    assert evidence["tag"] == "v1.2.0"
+    assert evidence["ci"]["run_id"] == "123"
+    assert evidence["status"] == expected
+    assert evidence["checks"]["synthetic_cli"] == expected
+    assert evidence["checks"]["python_wheel_binding"] == "pass"
+    assert evidence["asset_sha256"] == {
+        name: release.sha256(assets / name) for name in names
+    }
+    assert installed == [assets / names[2]]
+    assert report.read_text(encoding="utf-8") in summary.read_text(encoding="utf-8")
+    assert "diagnostic text" not in summary.read_text(encoding="utf-8")

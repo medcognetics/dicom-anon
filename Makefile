@@ -104,6 +104,7 @@ release:
 release-assets:
 	@test -n "$(RELEASE_TAG)" || (echo "set RELEASE_TAG, for example RELEASE_TAG=v0.2.0" >&2; exit 2)
 	$(CI_UV_RUN) python tools/ci/release.py build --tag "$(RELEASE_TAG)"
+	$(CI_UV_RUN) python -m tools.ci.validate_release --tag "$(RELEASE_TAG)" --report target/release-validation.json
 
 bench:
 	cargo bench --locked -p dicom-anon --bench anonymization -- --sample-size 100

@@ -239,6 +239,17 @@ def test_release_workflow_contract() -> None:
     assert "run: make audit" in workflow
     assert "release.py check-version --tag" in workflow
     assert "release.py build --tag" in workflow
+    assert (
+        workflow.index("release.py build --tag")
+        < workflow.index("python -m tools.ci.validate_release")
+        < workflow.index("      - name: Create draft GitHub release")
+    )
+    validation_step = workflow.partition(
+        "      - name: Validate packaged release assets\n"
+    )[2]
+    validation_step = validation_step.partition("      - name: Write release notes")[0]
+    assert "if:" not in validation_step
+    assert "continue-on-error" not in validation_step
     assert "sha256sum --check SHA256SUMS" in workflow
     for precondition in (
         "git/ref/tags/${TAG}",

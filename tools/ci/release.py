@@ -253,22 +253,6 @@ def build_wheel(output: Path, version: str) -> str:
     destination = output / wheels[0].name
     shutil.move(wheels[0], destination)
     wheel_directory.rmdir()
-    # Import the built wheel, not a development install, in a temporary environment.
-    run(
-        [
-            "uv",
-            "run",
-            "--project",
-            "tools/ci",
-            "--frozen",
-            "--isolated",
-            "--with",
-            str(destination),
-            "pytest",
-            "-q",
-            "tests/test_python_binding.py",
-        ]
-    )
     return destination.name
 
 
