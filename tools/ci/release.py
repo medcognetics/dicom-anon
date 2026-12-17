@@ -5,7 +5,6 @@ Subcommands:
 - ``manifest-tag``: print the tag that the workspace version requires.
 - ``check-version``: require the tag, every package manifest, and the changelog to agree.
 - ``build``: build the Linux binaries, SHA-256 checksums, abi3 wheel, and CycloneDX SBOMs.
-- ``notes``: write the release notes from the changelog section and the audit summary.
 
 The script uses only local tools and locks. It does not publish anything.
 """
@@ -15,13 +14,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -182,12 +182,24 @@ def write_checksums(directory: Path, names: Sequence[str]) -> Path:
 
 
 def run(
-    command: Sequence[str], *, cwd: Path = REPOSITORY_ROOT, capture: bool = False
+    command: Sequence[str],
+    *,
+    cwd: Path = REPOSITORY_ROOT,
+    capture: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     print("+ " + " ".join(command), file=sys.stderr, flush=True)
     return subprocess.run(
-        list(command), cwd=cwd, check=True, text=True, capture_output=capture
+        list(command), cwd=cwd, check=True, text=True, capture_output=capture, env=env
     )
+
+
+def require_clean_source() -> None:
+    status = run(
+        ["git", "status", "--porcelain", "--untracked-files=normal"], capture=True
+    )
+    if status.stdout.strip():
+        raise ReleaseError("release evidence requires a clean source checkout")
 
 
 def git_commit() -> str:
@@ -195,6 +207,33 @@ def git_commit() -> str:
     if not COMMIT_PATTERN.match(commit):
         raise ReleaseError("cannot resolve the source commit")
     return commit
+
+
+def require_tagged_source(tag: str, commit: str) -> None:
+    ref = f"refs/tags/{tag}^{{commit}}"
+    try:
+        tagged_commit = run(
+            ["git", "rev-parse", "--verify", ref], capture=True
+        ).stdout.strip()
+    except subprocess.CalledProcessError as error:
+        raise ReleaseError("tagged evidence requires the local release tag") from error
+    if tagged_commit != commit:
+        raise ReleaseError("release tag does not point at the source commit")
+
+
+def replace_text(path: Path, content: str) -> None:
+    # Replace aliases, but do not remove a device, socket, or named pipe.
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            raise ReleaseError("evidence destination must be a regular file")
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / path.name
+        staged.write_text(content, encoding="utf-8")
+        staged.replace(path)
 
 
 def require_version_text(text: str, binary: str, version: str, commit: str) -> None:
@@ -259,6 +298,25 @@ def build_wheel(output: Path, version: str) -> str:
     shutil.move(wheels[0], destination)
     wheel_directory.rmdir()
     return destination.name
+
+
+def expected_supporting_assets(version: str) -> set[str]:
+    """Derive the supporting inventory from the release contract, not the output."""
+    packages = [
+        toml_string(
+            (REPOSITORY_ROOT / member / "Cargo.toml").read_text(encoding="utf-8"),
+            "package",
+            "name",
+        )
+        for member in workspace_members()
+    ]
+    return {
+        *(f"sbom-rust-{name}-{version}.cdx.json" for name in packages),
+        f"sbom-python-build-tools-{version}.cdx.json",
+        f"sbom-node-build-tools-{version}.cdx.json",
+        f"security-audit-{version}.md",
+        f"cargo-audit-{version}.json",
+    }
 
 
 def build_sboms(output: Path, version: str) -> list[str]:
@@ -366,8 +424,11 @@ def prepare_output(output: Path) -> None:
 
 
 def build(tag: str, output: Path, *, candidate: bool = False) -> None:
+    require_clean_source()
     version = check_version(tag, candidate=candidate)
     commit = git_commit()
+    if not candidate:
+        require_tagged_source(tag, commit)
     prepare_output(output)
     names = [
         *build_binaries(output, version, commit),
@@ -397,7 +458,7 @@ def release_notes(
             (
                 f"`dicom-anon` {version} release candidate at commit `{commit}`."
                 if candidate
-                else f"`dicom-anon` {version}, built in CI from tag `{tag}` at commit `{commit}`."
+                else f"`dicom-anon` {version} release package for `{tag}` at commit `{commit}`."
             ),
             "",
             f"- DICOM PS3.15 edition: `{edition}` (Table E.1-1).",
@@ -418,8 +479,16 @@ def release_notes(
             "## Assets",
             "",
             "Linux x86_64 (glibc) binaries, an abi3 CPython 3.10+ wheel, CycloneDX 1.5 "
-            "SBOMs, and the audit evidence. Verify downloads with "
-            f"`sha256sum --check {CHECKSUM_FILE}`.",
+            "SBOMs, and the audit evidence.",
+            (
+                "This run does not publish a release. See this run's validation "
+                "result and manifest SHA-256 in the run summary."
+                if candidate
+                else "For a tagged CI release, first compare the SHA-256 of `release-manifest.json` "
+                "with the tagged run summary. Verify `SHA256SUMS`, `release-validation.json`, "
+                "and `release-notes.md` against the evidence digests in that manifest. "
+                f"Then verify the packaged files with `sha256sum --check {CHECKSUM_FILE}`."
+            ),
             "",
             "- `sbom-rust-<crate>-*`: each workspace crate and its resolved Rust "
             "dependencies from `Cargo.lock`. `sbom-rust-dicom-anon-python-*` describes "
@@ -437,31 +506,11 @@ def release_notes(
     )
 
 
-def notes(tag: str, output: Path, notes_path: Path, *, candidate: bool = False) -> None:
-    version = check_version(tag, candidate=candidate)
-    text = release_notes(
-        tag=tag,
-        version=version,
-        commit=git_commit(),
-        changelog=changelog_section(
-            (REPOSITORY_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), version
-        ),
-        edition=profile_edition(),
-        audit_summary=(SECURITY_REPORTS / "summary.md").read_text(encoding="utf-8"),
-        checksums=(output / CHECKSUM_FILE).read_text(encoding="utf-8"),
-        candidate=candidate,
-    )
-    notes_path.write_text(text, encoding="utf-8")
-    if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with Path(step_summary).open("a", encoding="utf-8") as summary_file:
-            summary_file.write(text)
-
-
 def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build and describe release assets.")
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("manifest-tag")
-    for name in ("check-version", "build", "notes"):
+    for name in ("check-version", "build"):
         subcommand = subcommands.add_parser(name)
         subcommand.add_argument("--tag", required=True)
         subcommand.add_argument(
@@ -469,8 +518,6 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
         )
         if name != "check-version":
             subcommand.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-        if name == "notes":
-            subcommand.add_argument("--notes", type=Path, required=True)
     return parser.parse_args(arguments)
 
 
@@ -481,15 +528,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
             print("v" + manifest_versions()["Cargo.toml workspace.package.version"])
         elif options.command == "check-version":
             print(check_version(options.tag, candidate=options.mode == "candidate"))
-        elif options.command == "build":
-            build(options.tag, options.output, candidate=options.mode == "candidate")
         else:
-            notes(
-                options.tag,
-                options.output,
-                options.notes,
-                candidate=options.mode == "candidate",
-            )
+            build(options.tag, options.output, candidate=options.mode == "candidate")
     except (ReleaseError, subprocess.CalledProcessError) as error:
         print(f"release: {error}", file=sys.stderr)
         return 1

@@ -17,7 +17,8 @@ DICOM fixtures and does not need patient data, a GPU, or additional model assets
 3. The tagged workflow rebuilds and gates the exact artifacts it attaches to
    the draft release with `release-manifest.json`, `release-validation.json`,
    and `release-notes.md`. Check the manifest SHA-256 against the tagged run's
-   summary and verify the hashes of the assets and evidence you receive.
+   summary. Use the manifest to verify `SHA256SUMS` and the evidence files
+   before checking the packaged assets against `SHA256SUMS`.
    Keep the release URL, manifest digest, version, source commit and review
    disposition in a durable record. Use the manual run for feedback, not as
    evidence for bytes from a later build. Record the permitted use and any
@@ -25,8 +26,8 @@ DICOM fixtures and does not need patient data, a GPU, or additional model assets
    This library does not require its own product ECR. Products consuming the
    library handle updates under their own change control.
 
-The same check can be run on already packaged assets from a checkout of their
-source commit:
+The same check can be run on already packaged assets from a clean checkout of
+their source commit:
 
 ```sh
 uv run --project tools/ci --frozen python -m tools.ci.validate_release \
@@ -34,8 +35,15 @@ uv run --project tools/ci --frozen python -m tools.ci.validate_release \
 ```
 
 Supply `--output` if the package directory is not `target/release-assets`.
+For a tagged build, omit `--mode candidate` and check out the tag. If checking
+downloaded assets, keep `release-manifest.json`, `release-validation.json`, and
+`release-notes.md` outside the package directory. Include all files listed in
+`SHA256SUMS` and the checksum file itself. After verifying the hashes against
+the reviewed manifest, restore execute permission on the two Linux binaries
+before running the check.
 `make release-assets RELEASE_TAG=vX.Y.Z RELEASE_MODE=candidate` builds and
-validates the package after `make audit`. Omit candidate mode for a dated release. The JSON is written outside the asset directory.
+validates the package after `make audit`. For a dated release, omit candidate mode and check out the release tag. The JSON is
+written outside the asset directory.
 
 ## What a pass demonstrates
 

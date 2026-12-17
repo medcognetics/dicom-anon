@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import stat
+import subprocess
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from tools.ci import release, release_evidence, validate_release
+from tools.ci import release, release_acceptance, release_evidence, validate_release
 from tools.ci.release import ReleaseError
 
 
@@ -280,7 +283,15 @@ def packaged_assets(tmp_path: Path) -> tuple[Path, list[str]]:
     names = [
         *(f"{name}-1.2.0-{release.RUST_TARGET}" for name in release.BINARIES),
         "dicom_anon-1.2.0-cp310-abi3-manylinux_2_28_x86_64.whl",
-        "example-sbom.json",
+        "cargo-audit-1.2.0.json",
+        "security-audit-1.2.0.md",
+        "sbom-node-build-tools-1.2.0.cdx.json",
+        "sbom-python-build-tools-1.2.0.cdx.json",
+        "sbom-rust-dicom-anon-1.2.0.cdx.json",
+        "sbom-rust-dicom-anon-node-1.2.0.cdx.json",
+        "sbom-rust-dicom-anon-parquet-1.2.0.cdx.json",
+        "sbom-rust-dicom-anon-python-1.2.0.cdx.json",
+        "sbom-rust-dicom-anon-report-1.2.0.cdx.json",
     ]
     for name in names:
         (assets / name).write_text(name, encoding="utf-8")
@@ -317,11 +328,15 @@ def test_validation_writes_commit_bound_evidence(
 ) -> None:
     assets, names = packaged_assets(tmp_path)
     report = tmp_path / "evidence.json"
+    report.hardlink_to(assets / names[0])
+    original_asset = (assets / names[0]).read_bytes()
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setattr(release, "require_clean_source", lambda: None)
     monkeypatch.setattr(release, "check_version", lambda _tag, **_kwargs: "1.2.0")
     monkeypatch.setattr(release, "git_commit", lambda: "a" * 40)
+    monkeypatch.setattr(release, "require_tagged_source", lambda *_args: None)
     monkeypatch.setattr(
         validate_release, "require_binary_identity", lambda *_args: None
     )
@@ -349,6 +364,7 @@ def test_validation_writes_commit_bound_evidence(
     monkeypatch.setattr(validate_release, "validate_wheel", installed.append)
 
     assert validate_release.validate("v1.2.0", assets, report) is not cli_fails
+    assert (assets / names[0]).read_bytes() == original_asset
     evidence = json.loads(report.read_text(encoding="utf-8"))
     expected = "fail" if cli_fails else "pass"
     assert evidence["commit"] == "a" * 40
@@ -366,7 +382,9 @@ def test_validation_writes_commit_bound_evidence(
     assert "diagnostic text" not in summary.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("mismatch", [None, "commit", "checks", "run", "assets"])
+@pytest.mark.parametrize(
+    "mismatch", [None, "commit", "checks", "run", "edition", "assets", "report_alias"]
+)
 def test_release_bundle_binds_evidence_and_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str | None
 ) -> None:
@@ -376,8 +394,10 @@ def test_release_bundle_binds_evidence_and_artifacts(
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setattr(release, "require_clean_source", lambda: None)
     monkeypatch.setattr(release, "check_version", lambda _tag, **_kwargs: "1.2.0")
     monkeypatch.setattr(release, "git_commit", lambda: "a" * 40)
+    monkeypatch.setattr(release, "require_tagged_source", lambda *_args: None)
     evidence = {
         "schema_version": 1,
         "status": "pass",
@@ -385,6 +405,9 @@ def test_release_bundle_binds_evidence_and_artifacts(
         "mode": "tagged",
         "commit": "b" * 40 if mismatch == "commit" else "a" * 40,
         "ci": {} if mismatch == "run" else validate_release.ci_identity(),
+        "dicom_profile_edition": "2025a"
+        if mismatch == "edition"
+        else release.profile_edition(),
         "asset_sha256": {name: release.sha256(assets / name) for name in names},
         "checks": {}
         if mismatch == "checks"
@@ -393,9 +416,14 @@ def test_release_bundle_binds_evidence_and_artifacts(
     report = bundle / "release-validation.json"
     report.write_text(json.dumps(evidence), encoding="utf-8")
     notes = bundle / "release-notes.md"
-    notes.write_text("Notes for this build", encoding="utf-8")
+    notes.symlink_to(report)
+    report_bytes = report.read_bytes()
     path = bundle / "release-manifest.json"
     if mismatch:
+        if mismatch == "report_alias":
+            notes.unlink()
+            report.rename(notes)
+            report.symlink_to(notes)
         if mismatch == "assets":
             (assets / names[0]).write_text("rebuilt after validation", encoding="utf-8")
             release.write_checksums(assets, names)
@@ -404,7 +432,13 @@ def test_release_bundle_binds_evidence_and_artifacts(
         assert not path.exists()
         return
 
+    monkeypatch.setattr(
+        release, "changelog_section", lambda *_args: "Current changelog"
+    )
     digest = release_evidence.assemble("v1.2.0", assets, bundle)
+    assert "Current changelog" in notes.read_text(encoding="utf-8")
+    assert report.read_bytes() == report_bytes and not notes.is_symlink()
+    assert "Current changelog" in summary.read_text(encoding="utf-8")
     manifest = json.loads(path.read_text(encoding="utf-8"))
     assert digest == release.sha256(path) and digest in summary.read_text(
         encoding="utf-8"
@@ -417,3 +451,232 @@ def test_release_bundle_binds_evidence_and_artifacts(
     )
     assert path.name not in manifest["evidence"]
     assert {item["name"] for item in manifest["deliverables"]} == set(names[:3])
+
+
+def test_checksum_manifest_cannot_omit_sbom(tmp_path: Path) -> None:
+    assets, names = packaged_assets(tmp_path)
+    (assets / names[-1]).unlink()
+    release.write_checksums(assets, names[:-1])
+    with pytest.raises(release.ReleaseError, match="release asset inventory"):
+        validate_release.verify_assets(assets, "1.2.0", {})
+
+
+def test_linkage_check_rejects_replacement_uid_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_run(*args: Path | str) -> subprocess.CompletedProcess[bytes]:
+        Path(args[2]).write_bytes(b"fixture")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    def opaque_fields(_: bytes) -> dict[release_acceptance.Tag, bytes]:
+        # The first two instances (called sequentially) share study/series, but
+        # each has its own SOP instance UID.
+        index = len(instances)
+        instances.append(index)
+        return {
+            (0x0010, 0x0020): b"patient",
+            (0x0020, 0x000D): b"2.25.1",
+            (0x0020, 0x000E): b"2.25.1",
+            (0x0008, 0x0018): f"2.25.{index + 2}".encode(),
+            (2, 3): f"2.25.{index + 2}".encode(),
+        }
+
+    instances: list[int] = []
+    monkeypatch.setattr(release_acceptance, "run", fake_run)
+    monkeypatch.setattr(release_acceptance, "fields", opaque_fields)
+    check = release_acceptance.cases(Path("anon"), Path("validate"), tmp_path)
+    with pytest.raises(RuntimeError, match="UIDs collided"):
+        check["dicom_determinism_and_study_linkage"]()
+
+
+def test_wrong_validator_report_shape_records_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        release_acceptance,
+        "run",
+        lambda *args: subprocess.CompletedProcess(args, 1, b"[]", b""),
+    )
+    check = release_acceptance.cases(Path("anon"), Path("validate"), tmp_path)
+    results: dict[str, str] = {}
+    name = "dicom_rejects_invalid_or_unanonymized"
+    assert not validate_release.record(name, check[name], results)
+    assert results == {name: "fail"}
+
+
+def test_release_rejects_dirty_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    def git_status(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        assert command[:3] == ["git", "status", "--porcelain"]
+        return subprocess.CompletedProcess(
+            command, 0, " M bindings/python/src/lib.rs\n", ""
+        )
+
+    monkeypatch.setattr(release, "run", git_status)
+    with pytest.raises(release.ReleaseError, match="clean source checkout"):
+        release.require_clean_source()
+
+
+def test_default_profile_checks_pixel_interpretation() -> None:
+    source = release_acceptance.fields(
+        release_acceptance.fixture(release_acceptance.INSTANCES[0])
+    )
+    modified = {**source, (0x0028, 0x0103): b"\x01\x00"}
+    with pytest.raises(RuntimeError, match="pixel.*interpretation"):
+        release_acceptance.require_preserved_pixels(source, modified)
+
+
+def test_second_instance_original_uid_is_a_canary() -> None:
+    with pytest.raises(RuntimeError, match="canary survived"):
+        release_acceptance.require_no_source_canaries(release_acceptance.INSTANCES[1])
+
+
+@pytest.mark.parametrize("date", [b"20240231", b"20240102", b"19000101", b"2024AA01"])
+def test_release_rejects_invalid_or_unchanged_study_date(date: bytes) -> None:
+    with pytest.raises((RuntimeError, ValueError)):
+        release_acceptance.require_shifted_date(date, date)
+
+
+@pytest.mark.parametrize("escaped", [False, True])
+def test_validator_report_cannot_expose_original_id(escaped: bool) -> None:
+    report = json.dumps(
+        {"conformant": False, "source": release_acceptance.PATIENT.decode("ascii")}
+    ).encode()
+    if escaped:
+        report = report.replace(b"-", rb"\u002d")
+    with pytest.raises(RuntimeError, match="canary survived"):
+        release_acceptance.require_validation_report(report, conformant=False)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        b"\0\0",
+        b"2.25.01\0",
+        b"2.25.3.",
+        b"2.25.10",
+        b"2.25.1\0",
+        b"9.99.1",
+        b"2.25.340282366920938463463374607431768211456",
+    ],
+)
+def test_release_rejects_invalid_uid(value: bytes) -> None:
+    with pytest.raises(RuntimeError, match="Invalid replacement UID"):
+        release_acceptance.valid_uid(value)
+
+
+@pytest.mark.parametrize(
+    "token", [release_acceptance.KEY, release_acceptance.STUDY_DATE]
+)
+def test_release_rejects_sensitive_fixture_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, token: bytes
+) -> None:
+    monkeypatch.setattr(
+        release_acceptance.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 1, b"", token),
+    )
+    with pytest.raises(RuntimeError, match="canary survived"):
+        release_acceptance.run("dicom-anonymize")
+
+
+def test_release_rejects_pixel_frame_count_change() -> None:
+    source = release_acceptance.fields(
+        release_acceptance.fixture(release_acceptance.INSTANCES[0])
+    )
+    with pytest.raises(RuntimeError, match="pixel.*interpretation"):
+        release_acceptance.require_preserved_pixels(
+            source, {**source, (0x0028, 0x0008): b"2 "}
+        )
+
+
+@pytest.mark.parametrize("name", release_acceptance.NAME.split(b"^"))
+def test_individual_patient_name_components_are_canaries(name: bytes) -> None:
+    with pytest.raises(RuntimeError, match="canary survived"):
+        release_acceptance.require_no_source_canaries(name)
+
+
+@pytest.mark.parametrize(
+    "header", [b"\x28\x00\x10\x00US", b"\x20\x00\x0d\x00UI", b"\x10\x00\x20\x00LO"]
+)
+def test_release_rejects_wrong_synthetic_attribute_vr(header: bytes) -> None:
+    fixture = release_acceptance.fixture(release_acceptance.INSTANCES[0])
+    altered = fixture.replace(header, header[:4] + b"SH")
+    assert altered != fixture
+    with pytest.raises(RuntimeError, match="synthetic attribute VR"):
+        release_acceptance.fields(altered)
+
+
+@pytest.mark.parametrize("case_count", [0, 1, 2])
+def test_wheel_requires_executed_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case_count: int
+) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--collect-only")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setattr(release, "REPOSITORY_ROOT", tmp_path)
+    suite = tmp_path / validate_release.WHEEL_TEST_FILE
+    suite.parent.mkdir()
+    suite.write_text("def test_first(): ...\ndef test_second(): ...\n")
+
+    def fake_run(command: list[str], *, env: dict[str, str]) -> None:
+        assert "PYTEST_ADDOPTS" not in env and "PYTHONPATH" not in env
+        assert "-I" in command
+        junit = next(arg for arg in command if arg.startswith("--junitxml="))
+        cases = "".join(
+            f"<testcase name='{name}'/>"
+            for name in ("test_first", "test_second")[:case_count]
+        )
+        Path(junit.split("=", 1)[1]).write_text(f"<testsuite>{cases}</testsuite>")
+
+    monkeypatch.setattr(release, "run", fake_run)
+    wheel = tmp_path / "candidate.whl"
+    if case_count == 2:
+        validate_release.validate_wheel(wheel)
+    else:
+        with pytest.raises(release.ReleaseError, match="did not all run and pass"):
+            validate_release.validate_wheel(wheel)
+
+
+@pytest.mark.parametrize("tag_commit", ["a" * 40, "b" * 40, None])
+def test_tagged_source_must_match(
+    monkeypatch: pytest.MonkeyPatch, tag_commit: str | None
+) -> None:
+    def fake_run(
+        command: list[str], *, capture: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert capture and command == [
+            "git",
+            "rev-parse",
+            "--verify",
+            "refs/tags/v1.2.0^{commit}",
+        ]
+        if tag_commit is None:
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0, tag_commit + "\n", "")
+
+    monkeypatch.setattr(release, "run", fake_run)
+    if tag_commit == "a" * 40:
+        release.require_tagged_source("v1.2.0", "a" * 40)
+    else:
+        with pytest.raises(release.ReleaseError, match="release tag"):
+            release.require_tagged_source("v1.2.0", "a" * 40)
+
+
+def test_release_checksum_manifest_does_not_follow_symlinks(tmp_path: Path) -> None:
+    assets, _ = packaged_assets(tmp_path)
+    manifest = assets / release.CHECKSUM_FILE
+    target = tmp_path / "manifest"
+    manifest.rename(target)
+    manifest.symlink_to(target)
+    with pytest.raises(release.ReleaseError, match="manifest must be a regular file"):
+        validate_release.verify_assets(assets, "1.2.0", {})
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX named pipes only")
+def test_evidence_writer_does_not_replace_a_named_pipe(tmp_path: Path) -> None:
+    path = tmp_path / "report.json"
+    os.mkfifo(path)
+    with pytest.raises(
+        release.ReleaseError, match="destination must be a regular file"
+    ):
+        release.replace_text(path, "evidence")
+    assert stat.S_ISFIFO(path.lstat().st_mode)

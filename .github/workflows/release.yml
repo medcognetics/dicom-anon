@@ -31,7 +31,7 @@ jobs:
       checks: read
     env:
       GH_REPO: ${{ github.repository }}
-      RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && 'candidate' || 'tagged' }}
+      RELEASE_MODE: ${{ github.event_name == 'push' && 'tagged' || 'candidate' }}
     steps:
       - name: Install container prerequisites
         run: |
@@ -187,8 +187,6 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          uv run --project tools/ci --frozen python tools/ci/release.py notes \
-            --tag "${TAG}" --mode "${RELEASE_MODE}" --notes "${RUNNER_TEMP}/release-evidence/release-notes.md"
           uv run --project tools/ci --frozen python -m tools.ci.release_evidence \
             --tag "${TAG}" --mode "${RELEASE_MODE}" --bundle "${RUNNER_TEMP}/release-evidence"
           (cd target/release-assets && sha256sum --check SHA256SUMS)

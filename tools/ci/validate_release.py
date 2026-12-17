@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import platform
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,7 +41,10 @@ def verify_assets(
     directory: Path, version: str, digests: dict[str, str]
 ) -> tuple[Path, Path, Path]:
     """Verify a complete, unique manifest before invoking any packaged code."""
-    manifest = (directory / release.CHECKSUM_FILE).read_text(encoding="ascii")
+    checksum_path = directory / release.CHECKSUM_FILE
+    if checksum_path.is_symlink() or not checksum_path.is_file():
+        raise release.ReleaseError("checksum manifest must be a regular file")
+    manifest = checksum_path.read_text(encoding="ascii")
     expected: dict[str, str] = {}
     for line in manifest.splitlines():
         entry = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)", line)
@@ -67,6 +72,8 @@ def verify_assets(
     ]
     if len(wheels) != 1 or not set(binaries) <= files:
         raise release.ReleaseError("expected two Linux CLI binaries and one abi3 wheel")
+    if files != {*binaries, *wheels, *release.expected_supporting_assets(version)}:
+        raise release.ReleaseError("incomplete or unexpected release asset inventory")
     for name, digest in expected.items():
         path = directory / name
         if path.is_symlink() or not path.is_file() or release.sha256(path) != digest:
@@ -89,23 +96,86 @@ def require_binary_identity(
         release.require_version_text(result.stdout, name, version, sha)
 
 
+WHEEL_TEST_FILE = Path("tests/test_python_binding.py")
+WHEEL_TEST_RUNNER = """
+import sys
+from importlib import import_module
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+wheel, *args = sys.argv[1:]
+with ZipFile(wheel) as archive:
+    for name in ("dicom_anon_python", "dicom_anon_python.dicom_anon_python"):
+        module = import_module(name)
+        path = Path(module.__file__)
+        if path.read_bytes() != archive.read("dicom_anon_python/" + path.name):
+            raise RuntimeError("Imported binding does not match the candidate wheel")
+raise SystemExit(pytest.main(args))
+"""
+
+
 def validate_wheel(wheel: Path) -> None:
-    # Keep the package in an isolated environment, not a development installation.
-    release.run(
-        [
-            "uv",
-            "run",
-            "--project",
-            "tools/ci",
-            "--frozen",
-            "--isolated",
-            "--with",
-            str(wheel),
-            "pytest",
-            "-q",
-            "tests/test_python_binding.py",
-        ]
-    )
+    # Run from an isolated uv environment with no development Python path or pytest config.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("PYTEST_", "PYTHON"))
+    }
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    source = (release.REPOSITORY_ROOT / WHEEL_TEST_FILE).read_text(encoding="utf-8")
+    expected = {
+        node.name
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+    }
+    with tempfile.TemporaryDirectory(prefix="dicom-anon-wheel-") as tmp:
+        junit = Path(tmp) / "wheel-tests.xml"
+        config = Path(tmp) / "pytest.ini"
+        config.write_text("[pytest]\n", encoding="utf-8")
+        release.run(
+            [
+                "uv",
+                "run",
+                "--project",
+                "tools/ci",
+                "--frozen",
+                "--isolated",
+                "--with",
+                str(wheel),
+                "python",
+                "-I",
+                "-c",
+                WHEEL_TEST_RUNNER,
+                str(wheel),
+                "-c",
+                str(config),
+                "-q",
+                f"--junitxml={junit}",
+                str(WHEEL_TEST_FILE),
+            ],
+            env=env,
+        )
+        try:
+            cases = ET.parse(junit).findall(".//testcase")
+        except (OSError, ET.ParseError) as error:
+            raise release.ReleaseError(
+                "missing or invalid wheel test results"
+            ) from error
+        actual = {case.get("name", "").partition("[")[0] for case in cases}
+        if (
+            not expected
+            or actual != expected
+            or any(
+                any(
+                    case.find(outcome) is not None
+                    for outcome in ("skipped", "error", "failure")
+                )
+                for case in cases
+            )
+        ):
+            raise release.ReleaseError("wheel tests did not all run and pass")
 
 
 def record(name: str, check: Callable[[], object], results: dict[str, str]) -> bool:
@@ -119,7 +189,12 @@ def record(name: str, check: Callable[[], object], results: dict[str, str]) -> b
         release.ReleaseError,
         subprocess.SubprocessError,
     ) as error:
-        print(f"{name}: FAIL ({type(error).__name__})", file=sys.stderr)
+        detail = (
+            str(error)
+            if isinstance(error, release_acceptance.AcceptanceError)
+            else type(error).__name__
+        )
+        print(f"{name}: FAIL ({detail})", file=sys.stderr)
         results[name] = "fail"
         return False
     print(f"{name}: PASS")
@@ -128,8 +203,11 @@ def record(name: str, check: Callable[[], object], results: dict[str, str]) -> b
 
 
 def validate(tag: str, assets: Path, report: Path, *, candidate: bool = False) -> bool:
+    release.require_clean_source()
     version = release.check_version(tag, candidate=candidate)
     sha = release.git_commit()
+    if not candidate:
+        release.require_tagged_source(tag, sha)
     started = datetime.now(timezone.utc).isoformat()
     digests: dict[str, str] = {}
     results: dict[str, str] = {"asset_checksums": "fail"}
@@ -174,7 +252,7 @@ def validate(tag: str, assets: Path, report: Path, *, candidate: bool = False) -
     }
     payload = json.dumps(evidence, indent=2, sort_keys=True) + "\n"
     report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(payload, encoding="utf-8")
+    release.replace_text(report, payload)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a", encoding="utf-8") as stream:
             stream.write(f"## Packaged release validation\n\n```json\n{payload}```\n")
@@ -188,7 +266,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=release.DEFAULT_OUTPUT)
     parser.add_argument("--report", type=Path, required=True)
     options = parser.parse_args()
-    report = options.report.resolve()
+    report = options.report.parent.resolve() / options.report.name
     assets = options.output.resolve()
     if report == assets or assets in report.parents:
         parser.error("--report must be outside the asset directory")

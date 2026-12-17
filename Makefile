@@ -106,7 +106,6 @@ release-assets:
 	@test -n "$(RELEASE_TAG)" || (echo "set RELEASE_TAG, for example RELEASE_TAG=v0.2.0" >&2; exit 2)
 	$(CI_UV_RUN) python tools/ci/release.py build --tag "$(RELEASE_TAG)" --mode "$(RELEASE_MODE)"
 	$(CI_UV_RUN) python -m tools.ci.validate_release --tag "$(RELEASE_TAG)" --mode "$(RELEASE_MODE)" --report target/release-evidence/release-validation.json
-	$(CI_UV_RUN) python tools/ci/release.py notes --tag "$(RELEASE_TAG)" --mode "$(RELEASE_MODE)" --notes target/release-evidence/release-notes.md
 	$(CI_UV_RUN) python -m tools.ci.release_evidence --tag "$(RELEASE_TAG)" --mode "$(RELEASE_MODE)" --bundle target/release-evidence
 
 bench:

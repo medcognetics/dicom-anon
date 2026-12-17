@@ -13,11 +13,17 @@ from tools.ci import release, validate_release
 
 
 def assemble(tag: str, assets: Path, bundle: Path, *, candidate: bool = False) -> str:
+    release.require_clean_source()
     version = release.check_version(tag, candidate=candidate)
     commit = release.git_commit()
+    if not candidate:
+        release.require_tagged_source(tag, commit)
+    edition = release.profile_edition()
     mode = "candidate" if candidate else "tagged"
     report_path = bundle / "release-validation.json"
     notes_path = bundle / "release-notes.md"
+    if report_path.is_symlink() or not report_path.is_file():
+        raise release.ReleaseError("validation report must be a regular file")
     evidence = json.loads(report_path.read_bytes())
     if not isinstance(evidence, dict):
         raise release.ReleaseError("validation report must be an object")
@@ -31,6 +37,7 @@ def assemble(tag: str, assets: Path, bundle: Path, *, candidate: bool = False) -
             "mode": mode,
             "commit": commit,
             "ci": ci,
+            "dicom_profile_edition": edition,
         }.items()
     ):
         raise release.ReleaseError("validation report did not pass for this build")
@@ -50,6 +57,23 @@ def assemble(tag: str, assets: Path, bundle: Path, *, candidate: bool = False) -
     )
     if digests != evidence.get("asset_sha256"):
         raise release.ReleaseError("package contents changed after validation")
+    # Generate notes from the verified package, not a pre-existing snapshot.
+    notes = release.release_notes(
+        tag=tag,
+        version=version,
+        commit=commit,
+        changelog=release.changelog_section(
+            (release.REPOSITORY_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
+            version,
+        ),
+        edition=edition,
+        audit_summary=(assets / f"security-audit-{version}.md").read_text(
+            encoding="utf-8"
+        ),
+        checksums=(assets / release.CHECKSUM_FILE).read_text(encoding="utf-8"),
+        candidate=candidate,
+    )
+    release.replace_text(notes_path, notes)
     manifest = {
         "schema_version": 1,
         "scope": "library_release_evidence",
@@ -63,7 +87,7 @@ def assemble(tag: str, assets: Path, bundle: Path, *, candidate: bool = False) -
         "ci": ci,
         "configuration": {
             "target": release.RUST_TARGET,
-            "dicom_profile_edition": release.profile_edition(),
+            "dicom_profile_edition": edition,
             "build_options": ["--locked", "--release", *release.STRIP_SYMBOLS],
             "runtime_requirements": [
                 "Linux x86_64 (glibc)",
@@ -86,15 +110,15 @@ def assemble(tag: str, assets: Path, bundle: Path, *, candidate: bool = False) -
         },
     }
     manifest_path = bundle / "release-manifest.json"
-    manifest_path.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    release.replace_text(
+        manifest_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )
     digest = release.sha256(manifest_path)
     line = f"{manifest_path.name} SHA-256: {digest}"
     print(line)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a", encoding="utf-8") as stream:
-            stream.write(f"\n## Release evidence bundle\n\n{line}\n")
+            stream.write(f"\n## Release evidence bundle\n\n{line}\n\n{notes}")
     return digest
 
 
