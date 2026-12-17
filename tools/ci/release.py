@@ -388,17 +388,23 @@ def release_notes(
     edition: str,
     audit_summary: str,
     checksums: str,
+    candidate: bool = False,
 ) -> str:
-    source = f"{REPOSITORY_URL}/blob/{tag}"
+    source = f"{REPOSITORY_URL}/blob/{commit if candidate else tag}"
     audit_body = re.sub(r"^# Dependency security audit\s*", "", audit_summary.strip())
     return "\n".join(
         [
-            f"`dicom-anon` {version}, built in CI from tag `{tag}` at commit `{commit}`.",
+            (
+                f"`dicom-anon` {version} release candidate at commit `{commit}`."
+                if candidate
+                else f"`dicom-anon` {version}, built in CI from tag `{tag}` at commit `{commit}`."
+            ),
             "",
             f"- DICOM PS3.15 edition: `{edition}` (Table E.1-1).",
             f"- Known anomalies: [docs/known-anomalies.md]({source}/docs/known-anomalies.md).",
             f"- Conformance and scope limits: [docs/conformance.md]({source}/docs/conformance.md).",
-            "- Scope: DICOM metadata. Pixel samples are not inspected for burned-in text. "
+            "- The default policy de-identifies DICOM metadata and preserves pixel samples. "
+            "The optional Safe Harbor policy checks for burned-in text and can miss it. "
             "This release makes no HIPAA, GDPR, or regulatory compliance claim.",
             "",
             "## Changes",
@@ -431,8 +437,8 @@ def release_notes(
     )
 
 
-def notes(tag: str, output: Path, notes_path: Path) -> None:
-    version = check_version(tag)
+def notes(tag: str, output: Path, notes_path: Path, *, candidate: bool = False) -> None:
+    version = check_version(tag, candidate=candidate)
     text = release_notes(
         tag=tag,
         version=version,
@@ -443,6 +449,7 @@ def notes(tag: str, output: Path, notes_path: Path) -> None:
         edition=profile_edition(),
         audit_summary=(SECURITY_REPORTS / "summary.md").read_text(encoding="utf-8"),
         checksums=(output / CHECKSUM_FILE).read_text(encoding="utf-8"),
+        candidate=candidate,
     )
     notes_path.write_text(text, encoding="utf-8")
     if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -457,10 +464,9 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     for name in ("check-version", "build", "notes"):
         subcommand = subcommands.add_parser(name)
         subcommand.add_argument("--tag", required=True)
-        if name != "notes":
-            subcommand.add_argument(
-                "--mode", choices=("tagged", "candidate"), default="tagged"
-            )
+        subcommand.add_argument(
+            "--mode", choices=("tagged", "candidate"), default="tagged"
+        )
         if name != "check-version":
             subcommand.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
         if name == "notes":
@@ -478,7 +484,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
         elif options.command == "build":
             build(options.tag, options.output, candidate=options.mode == "candidate")
         else:
-            notes(options.tag, options.output, options.notes)
+            notes(
+                options.tag,
+                options.output,
+                options.notes,
+                candidate=options.mode == "candidate",
+            )
     except (ReleaseError, subprocess.CalledProcessError) as error:
         print(f"release: {error}", file=sys.stderr)
         return 1

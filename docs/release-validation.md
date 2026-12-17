@@ -11,15 +11,19 @@ DICOM fixtures and does not need patient data, a GPU, or additional model assets
    it accepts a version heading marked `Unreleased`, runs the release audit, builds and validates the assets, but creates no tag
    and no GitHub release. Confirm the run is for the intended commit, not just the
    intended branch.
-2. In the run's Summary, find **Packaged release validation**. Require a
-   successful run and `"status": "pass"`. Save the JSON in the controlled
-   release record with the run URL, source SHA, version, and the reviewer's
-   disposition. A missing or failed summary is not evidence of a pass.
-3. The tagged workflow rebuilds the distribution and runs the same gate before
-   it creates a draft release. Use evidence from that tagged run for final
-   release review. Check that its version and commit match the intended release
-   and that the asset digests agree with the release's `SHA256SUMS`. The manual
-   run alone is not evidence for the bytes distributed by a later build.
+2. In the run's Summary, find **Packaged release validation** and the manifest
+   digest under **Release evidence bundle**. Require a successful run and
+   `"status": "pass"`. A missing or failed summary is not evidence of a pass.
+3. The tagged workflow rebuilds and gates the exact artifacts it attaches to
+   the draft release with `release-manifest.json`, `release-validation.json`,
+   and `release-notes.md`. Check the manifest SHA-256 against the tagged run's
+   summary and verify the hashes of the assets and evidence you receive.
+   Keep the release URL, manifest digest, version, source commit and review
+   disposition in a durable record. Use the manual run for feedback, not as
+   evidence for bytes from a later build. Record the permitted use and any
+   exceptions in the review. The bundle is technical evidence, not authorization.
+   This library does not require its own product ECR. Products consuming the
+   library handle updates under their own change control.
 
 The same check can be run on already packaged assets from a checkout of their
 source commit:

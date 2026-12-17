@@ -17,6 +17,24 @@ from pathlib import Path
 from tools.ci import release, release_acceptance
 
 
+REQUIRED_CHECKS = {
+    "asset_checksums",
+    "linux_binary_identity",
+    "dicom_metadata_and_pixel_preservation",
+    "dicom_determinism_and_study_linkage",
+    "dicom_rejects_invalid_or_unanonymized",
+    "python_wheel_binding",
+}
+
+
+def ci_identity() -> dict[str, str | None]:
+    return {
+        "repository": os.getenv("GITHUB_REPOSITORY"),
+        "run_id": os.getenv("GITHUB_RUN_ID"),
+        "attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
+    }
+
+
 def verify_assets(
     directory: Path, version: str, digests: dict[str, str]
 ) -> tuple[Path, Path, Path]:
@@ -137,7 +155,9 @@ def validate(tag: str, assets: Path, report: Path, *, candidate: bool = False) -
                     results[name] = "not_run"
         record("python_wheel_binding", lambda: validate_wheel(wheel), results)
 
-    passed = all(status == "pass" for status in results.values())
+    passed = results.keys() == REQUIRED_CHECKS and all(
+        status == "pass" for status in results.values()
+    )
     evidence = {
         "schema_version": 1,
         "status": "pass" if passed else "fail",
@@ -148,11 +168,7 @@ def validate(tag: str, assets: Path, report: Path, *, candidate: bool = False) -
         "platform": {"system": platform.system(), "architecture": platform.machine()},
         "started_at_utc": started,
         "finished_at_utc": datetime.now(timezone.utc).isoformat(),
-        "ci": {
-            "repository": os.getenv("GITHUB_REPOSITORY"),
-            "run_id": os.getenv("GITHUB_RUN_ID"),
-            "attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
-        },
+        "ci": ci_identity(),
         "asset_sha256": digests,
         "checks": results,
     }

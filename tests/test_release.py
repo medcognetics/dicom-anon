@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.ci import release, validate_release
+from tools.ci import release, release_evidence, validate_release
 from tools.ci.release import ReleaseError
 
 
@@ -335,6 +335,16 @@ def test_validation_writes_commit_bound_evidence(
         "cases",
         lambda *_args: {"synthetic_cli": acceptance},
     )
+    monkeypatch.setattr(
+        validate_release,
+        "REQUIRED_CHECKS",
+        {
+            "asset_checksums",
+            "linux_binary_identity",
+            "synthetic_cli",
+            "python_wheel_binding",
+        },
+    )
     installed: list[Path] = []
     monkeypatch.setattr(validate_release, "validate_wheel", installed.append)
 
@@ -354,3 +364,56 @@ def test_validation_writes_commit_bound_evidence(
     assert installed == [assets / names[2]]
     assert report.read_text(encoding="utf-8") in summary.read_text(encoding="utf-8")
     assert "diagnostic text" not in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mismatch", [None, "commit", "checks", "run", "assets"])
+def test_release_bundle_binds_evidence_and_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str | None
+) -> None:
+    assets, names = packaged_assets(tmp_path)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setattr(release, "check_version", lambda _tag, **_kwargs: "1.2.0")
+    monkeypatch.setattr(release, "git_commit", lambda: "a" * 40)
+    evidence = {
+        "schema_version": 1,
+        "status": "pass",
+        "tag": "v1.2.0",
+        "mode": "tagged",
+        "commit": "b" * 40 if mismatch == "commit" else "a" * 40,
+        "ci": {} if mismatch == "run" else validate_release.ci_identity(),
+        "asset_sha256": {name: release.sha256(assets / name) for name in names},
+        "checks": {}
+        if mismatch == "checks"
+        else dict.fromkeys(validate_release.REQUIRED_CHECKS, "pass"),
+    }
+    report = bundle / "release-validation.json"
+    report.write_text(json.dumps(evidence), encoding="utf-8")
+    notes = bundle / "release-notes.md"
+    notes.write_text("Notes for this build", encoding="utf-8")
+    path = bundle / "release-manifest.json"
+    if mismatch:
+        if mismatch == "assets":
+            (assets / names[0]).write_text("rebuilt after validation", encoding="utf-8")
+            release.write_checksums(assets, names)
+        with pytest.raises(release.ReleaseError):
+            release_evidence.assemble("v1.2.0", assets, bundle)
+        assert not path.exists()
+        return
+
+    digest = release_evidence.assemble("v1.2.0", assets, bundle)
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert digest == release.sha256(path) and digest in summary.read_text(
+        encoding="utf-8"
+    )
+    assert manifest["commit"] == evidence["commit"]
+    assert manifest["evidence"][report.name] == release.sha256(report)
+    assert manifest["evidence"][notes.name] == release.sha256(notes)
+    assert manifest["evidence"][release.CHECKSUM_FILE] == release.sha256(
+        assets / release.CHECKSUM_FILE
+    )
+    assert path.name not in manifest["evidence"]
+    assert {item["name"] for item in manifest["deliverables"]} == set(names[:3])
