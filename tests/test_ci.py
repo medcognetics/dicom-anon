@@ -238,6 +238,11 @@ def test_release_workflow_contract() -> None:
     assert "tool: cargo-audit@0.22.2,cargo-cyclonedx@0.5.9" in workflow
     assert "run: make audit" in workflow
     assert "release.py check-version --tag" in workflow
+    assert (
+        "github.event_name == 'workflow_dispatch' && 'candidate' || 'tagged'"
+        in workflow
+    )
+    assert workflow.count('--mode "${RELEASE_MODE}"') == 3
     assert "release.py build --tag" in workflow
     assert (
         workflow.index("release.py build --tag")

@@ -2,7 +2,7 @@
 
 This file records each released version of `dicom-anon`. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) and the output-byte rule in [CONTRIBUTING.md](CONTRIBUTING.md#versioning). Known anomalies for each release are in [docs/known-anomalies.md](docs/known-anomalies.md).
 
-The release workflow copies the section of the tagged version into the GitHub release notes. Before you tag a release, replace `Unreleased` in that section heading with the release date in `YYYY-MM-DD` format. The workflow refuses a heading without a date.
+The release workflow copies the section of the tagged version into the GitHub release notes. Before you tag a release, replace `Unreleased` in that section heading with the release date in `YYYY-MM-DD` format. A tag-triggered workflow refuses a heading without a date; a manual candidate run also permits `Unreleased`.
 
 ## [0.2.0] - Unreleased
 

@@ -31,6 +31,7 @@ jobs:
       checks: read
     env:
       GH_REPO: ${{ github.repository }}
+      RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && 'candidate' || 'tagged' }}
     steps:
       - name: Install container prerequisites
         run: |
@@ -133,7 +134,7 @@ jobs:
           else
             tag="$(uv run --project tools/ci --frozen python tools/ci/release.py manifest-tag)"
           fi
-          uv run --project tools/ci --frozen python tools/ci/release.py check-version --tag "${tag}"
+          uv run --project tools/ci --frozen python tools/ci/release.py check-version --tag "${tag}" --mode "${RELEASE_MODE}"
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
       - name: Require release preconditions
         if: github.event_name == 'push'
@@ -175,14 +176,15 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
-          uv run --project tools/ci --frozen python tools/ci/release.py build --tag "${TAG}"
+          uv run --project tools/ci --frozen python tools/ci/release.py build --tag "${TAG}" --mode "${RELEASE_MODE}"
       - name: Validate packaged release assets
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           uv run --project tools/ci --frozen python -m tools.ci.validate_release \
-            --tag "${TAG}" --report "${RUNNER_TEMP}/release-validation.json"
+            --tag "${TAG}" --mode "${RELEASE_MODE}" --report "${RUNNER_TEMP}/release-validation.json"
       - name: Write release notes
+        if: github.event_name == 'push'
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |

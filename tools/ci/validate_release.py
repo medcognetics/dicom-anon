@@ -109,8 +109,8 @@ def record(name: str, check: Callable[[], object], results: dict[str, str]) -> b
     return True
 
 
-def validate(tag: str, assets: Path, report: Path) -> bool:
-    version = release.check_version(tag)
+def validate(tag: str, assets: Path, report: Path, *, candidate: bool = False) -> bool:
+    version = release.check_version(tag, candidate=candidate)
     sha = release.git_commit()
     started = datetime.now(timezone.utc).isoformat()
     digests: dict[str, str] = {}
@@ -142,6 +142,7 @@ def validate(tag: str, assets: Path, report: Path) -> bool:
         "schema_version": 1,
         "status": "pass" if passed else "fail",
         "tag": tag,
+        "mode": "candidate" if candidate else "tagged",
         "commit": sha,
         "dicom_profile_edition": release.profile_edition(),
         "platform": {"system": platform.system(), "architecture": platform.machine()},
@@ -167,6 +168,7 @@ def validate(tag: str, assets: Path, report: Path) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--mode", choices=("tagged", "candidate"), default="tagged")
     parser.add_argument("--output", type=Path, default=release.DEFAULT_OUTPUT)
     parser.add_argument("--report", type=Path, required=True)
     options = parser.parse_args()
@@ -174,7 +176,17 @@ def main() -> int:
     assets = options.output.resolve()
     if report == assets or assets in report.parents:
         parser.error("--report must be outside the asset directory")
-    return 0 if validate(options.tag, assets, report) else 1
+    try:
+        return (
+            0
+            if validate(
+                options.tag, assets, report, candidate=options.mode == "candidate"
+            )
+            else 1
+        )
+    except (release.ReleaseError, OSError, subprocess.SubprocessError) as error:
+        print(f"release validation: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

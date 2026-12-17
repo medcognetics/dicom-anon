@@ -8,7 +8,7 @@ DICOM fixtures and does not need patient data, a GPU, or additional model assets
 
 1. Open **Actions → Release → Run workflow** and select the branch containing
    the exact candidate commit. A manual run reads the version from the manifests;
-   it runs the release audit, builds and validates the assets, but creates no tag
+   it accepts a version heading marked `Unreleased`, runs the release audit, builds and validates the assets, but creates no tag
    and no GitHub release. Confirm the run is for the intended commit, not just the
    intended branch.
 2. In the run's Summary, find **Packaged release validation**. Require a
@@ -26,12 +26,12 @@ source commit:
 
 ```sh
 uv run --project tools/ci --frozen python -m tools.ci.validate_release \
-  --tag vX.Y.Z --report target/release-validation.json
+  --tag vX.Y.Z --mode candidate --report target/release-validation.json
 ```
 
 Supply `--output` if the package directory is not `target/release-assets`.
-`make release-assets RELEASE_TAG=vX.Y.Z` builds and validates the package after
-`make audit`. The JSON is written outside the asset directory.
+`make release-assets RELEASE_TAG=vX.Y.Z RELEASE_MODE=candidate` builds and
+validates the package after `make audit`. Omit candidate mode for a dated release. The JSON is written outside the asset directory.
 
 ## What a pass demonstrates
 
@@ -51,7 +51,7 @@ deliverables. Use the broader CI results, known anomalies and any
 use-specific validation separately. No source DICOMs, generated DICOMs, or
 test keys are included in the JSON.
 
-A weekly run can use the same workflow via a schedule on the default branch
+A weekly run can use the workflow in candidate mode on the default branch
 (schedule events must not publish a release). It is not enabled by default:
 the existing nightly already validates and builds the workspace, and an
 on-demand run is needed for the exact release candidate in either case.

@@ -134,7 +134,9 @@ def profile_edition(root: Path = REPOSITORY_ROOT) -> str:
     return match["edition"]
 
 
-def check_version(tag: str, root: Path = REPOSITORY_ROOT) -> str:
+def check_version(
+    tag: str, root: Path = REPOSITORY_ROOT, *, candidate: bool = False
+) -> str:
     version = version_from_tag(tag)
     mismatches = [
         f"{source} is {declared}"
@@ -146,8 +148,11 @@ def check_version(tag: str, root: Path = REPOSITORY_ROOT) -> str:
             f"tag {tag} requires version {version}, but " + "; ".join(mismatches)
         )
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    heading_date = r"\d{4}-\d{2}-\d{2}"
+    if candidate:
+        heading_date = f"(?:{heading_date}|Unreleased)"
     if not re.search(
-        rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}$",
+        rf"^## \[{re.escape(version)}\] - {heading_date}$",
         changelog,
         re.MULTILINE,
     ):
@@ -360,8 +365,8 @@ def prepare_output(output: Path) -> None:
     )
 
 
-def build(tag: str, output: Path) -> None:
-    version = check_version(tag)
+def build(tag: str, output: Path, *, candidate: bool = False) -> None:
+    version = check_version(tag, candidate=candidate)
     commit = git_commit()
     prepare_output(output)
     names = [
@@ -452,6 +457,10 @@ def parse_arguments(arguments: Sequence[str]) -> argparse.Namespace:
     for name in ("check-version", "build", "notes"):
         subcommand = subcommands.add_parser(name)
         subcommand.add_argument("--tag", required=True)
+        if name != "notes":
+            subcommand.add_argument(
+                "--mode", choices=("tagged", "candidate"), default="tagged"
+            )
         if name != "check-version":
             subcommand.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
         if name == "notes":
@@ -465,9 +474,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if options.command == "manifest-tag":
             print("v" + manifest_versions()["Cargo.toml workspace.package.version"])
         elif options.command == "check-version":
-            print(check_version(options.tag))
+            print(check_version(options.tag, candidate=options.mode == "candidate"))
         elif options.command == "build":
-            build(options.tag, options.output)
+            build(options.tag, options.output, candidate=options.mode == "candidate")
         else:
             notes(options.tag, options.output, options.notes)
     except (ReleaseError, subprocess.CalledProcessError) as error:

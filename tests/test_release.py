@@ -134,6 +134,7 @@ def test_check_version_rejects_an_undated_changelog_section(tmp_path: Path) -> N
 
     with pytest.raises(ReleaseError, match="YYYY-MM-DD"):
         release.check_version("v1.2.0", root)
+    assert release.check_version("v1.2.0", root, candidate=True) == "1.2.0"
 
 
 def test_checksums_use_sha256sum_format(tmp_path: Path) -> None:
@@ -319,7 +320,7 @@ def test_validation_writes_commit_bound_evidence(
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
-    monkeypatch.setattr(release, "check_version", lambda _tag: "1.2.0")
+    monkeypatch.setattr(release, "check_version", lambda _tag, **_kwargs: "1.2.0")
     monkeypatch.setattr(release, "git_commit", lambda: "a" * 40)
     monkeypatch.setattr(
         validate_release, "require_binary_identity", lambda *_args: None
@@ -342,6 +343,7 @@ def test_validation_writes_commit_bound_evidence(
     expected = "fail" if cli_fails else "pass"
     assert evidence["commit"] == "a" * 40
     assert evidence["tag"] == "v1.2.0"
+    assert evidence["mode"] == "tagged"
     assert evidence["ci"]["run_id"] == "123"
     assert evidence["status"] == expected
     assert evidence["checks"]["synthetic_cli"] == expected
