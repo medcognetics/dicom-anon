@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # Manual runs build and validate a candidate without creating a release.
   workflow_dispatch:
 
 permissions:
@@ -30,6 +31,7 @@ jobs:
       checks: read
     env:
       GH_REPO: ${{ github.repository }}
+      RELEASE_MODE: ${{ github.event_name == 'push' && 'tagged' || 'candidate' }}
     steps:
       - name: Install container prerequisites
         run: |
@@ -132,7 +134,7 @@ jobs:
           else
             tag="$(uv run --project tools/ci --frozen python tools/ci/release.py manifest-tag)"
           fi
-          uv run --project tools/ci --frozen python tools/ci/release.py check-version --tag "${tag}"
+          uv run --project tools/ci --frozen python tools/ci/release.py check-version --tag "${tag}" --mode "${RELEASE_MODE}"
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
       - name: Require release preconditions
         if: github.event_name == 'push'
@@ -174,13 +176,19 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
-          uv run --project tools/ci --frozen python tools/ci/release.py build --tag "${TAG}"
-      - name: Write release notes
+          uv run --project tools/ci --frozen python tools/ci/release.py build --tag "${TAG}" --mode "${RELEASE_MODE}"
+      - name: Validate packaged release assets
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          uv run --project tools/ci --frozen python tools/ci/release.py notes \
-            --tag "${TAG}" --notes "${RUNNER_TEMP}/release-notes.md"
+          uv run --project tools/ci --frozen python -m tools.ci.validate_release \
+            --tag "${TAG}" --mode "${RELEASE_MODE}" --report "${RUNNER_TEMP}/release-evidence/release-validation.json"
+      - name: Assemble release evidence bundle
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          uv run --project tools/ci --frozen python -m tools.ci.release_evidence \
+            --tag "${TAG}" --mode "${RELEASE_MODE}" --bundle "${RUNNER_TEMP}/release-evidence"
           (cd target/release-assets && sha256sum --check SHA256SUMS)
       - name: Create draft GitHub release
         if: github.event_name == 'push'
@@ -191,6 +199,9 @@ jobs:
           gh release create "${TAG}" \
             --draft \
             --verify-tag \
-            --title "dicom-anon ${TAG#v}" \
-            --notes-file "${RUNNER_TEMP}/release-notes.md" \
-            target/release-assets/*
+            --title "dicom-anon ${TAG}" \
+            --notes-file "${RUNNER_TEMP}/release-evidence/release-notes.md" \
+            target/release-assets/* \
+            "${RUNNER_TEMP}/release-evidence/release-manifest.json" \
+            "${RUNNER_TEMP}/release-evidence/release-validation.json" \
+            "${RUNNER_TEMP}/release-evidence/release-notes.md"

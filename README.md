@@ -68,6 +68,8 @@ GitHub Actions runs the latest and minimum supported Linux toolchains on pull re
 
 The `Linux / Report CPU integration` job installs the pinned CPU bundle, from a cache keyed to the installer pins, and runs `make report-integration`. That covers real ONNX Runtime inference, PDFium, OCR, CLI, and rendered-redaction paths on every pull request. The coverage floor stays a local gate: after installing the CPU bundle and setting the three `DICOM_ANON_REPORT_*` paths, run `make report-integration-coverage` to exercise real ONNX Runtime, PDFium, OCR, CLI, and rendered-redaction paths and enforce 84% report line coverage. On a GPU host with the CUDA bundle installed, `make report-cuda-integration` separately checks the bundle, CPU/CUDA semantic parity, and `report-anon --device cuda` without duplicating PDF or OCR coverage. No CI job runs it ([#45](https://github.com/medcognetics/dicom-anon/issues/45)).
 
+For prerelease validation of the actual Linux distribution assets and the Quality evidence checklist, see [Release validation](docs/release-validation.md).
+
 ## De-identify a file
 
 Create a key file with at least 32 random bytes. Keep the same key when files must retain patient, study, series, or instance relationships.

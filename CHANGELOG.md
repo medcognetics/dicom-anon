@@ -2,7 +2,7 @@
 
 This file records each released version of `dicom-anon`. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) and the output-byte rule in [CONTRIBUTING.md](CONTRIBUTING.md#versioning). Known anomalies for each release are in [docs/known-anomalies.md](docs/known-anomalies.md).
 
-The release workflow copies the section of the tagged version into the GitHub release notes. Before you tag a release, replace `Unreleased` in that section heading with the release date in `YYYY-MM-DD` format. The workflow refuses a heading without a date.
+The release workflow copies the section of the tagged version into the GitHub release notes. Before you tag a release, replace `Unreleased` in that section heading with the release date in `YYYY-MM-DD` format. A tag-triggered workflow refuses a heading without a date; a manual candidate run also permits `Unreleased`.
 
 ## [0.2.0] - Unreleased
 
@@ -20,6 +20,7 @@ This is the first tagged release. Version 0.1.0 was not tagged or released.
 - Python (PyO3, abi3) and Node.js (N-API) bindings.
 - `--version` for `dicom-anonymize`, `dicom-validate`, and `report-anon` prints the crate version and the source commit that the build recorded.
 - A tag-triggered release workflow. It builds Linux x86_64 `dicom-anonymize` and `dicom-validate` binaries, an abi3 Python wheel, CycloneDX SBOMs of the Rust lock and of the Python and Node build-tool locks, SHA-256 checksums, and the dependency audit evidence. It attaches them to a draft GitHub release.
+- Packaged-asset validation for both Linux CLIs and the installed Python wheel, with checksummed release evidence attached to the tagged draft release.
 - This changelog and the [known anomaly list](docs/known-anomalies.md).
 - Safe Harbor UID support ([#19](https://github.com/medcognetics/dicom-anon/issues/19)): `--list-required-uids` and the matching library and binding calls list each source UID that needs a map entry, with its sequence path. `--generate-uid-map PATH` assigns missing replacements from the operating-system CSPRNG and returns them in the caller map. A missing mapping error gives the tag path and never the value.
 - Fail-closed descriptor option ([#20](https://github.com/medcognetics/dicom-anon/issues/20)): `--fail-on-unmapped TAG` stops when a descriptor-map miss would write a dummy value for that tag. Reports count dummy and unmapped dummy replacements by tag.
